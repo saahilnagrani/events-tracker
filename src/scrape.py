@@ -55,6 +55,8 @@ UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
 
 MAX_PAGES = 12          # guard against a pagination bug turning into an unbounded crawl
 RETRIES = 4
+# Seconds to wait before trying blocked listings again, once per entry.
+BLOCK_PAUSES = [300, 600]
 BACKOFF = [2, 4, 8, 16]
 
 # The cache stores parsed output, not raw HTML, so a change to parse_detail has to
@@ -188,14 +190,31 @@ def why_empty(r):
             f"      title: {title}")
 
 
-def crawl_listings(session, delay, log=print):
-    """Walk every listing URL to exhaustion. Returns {url: {...card, city, categories}}."""
-    found = {}
-    for city, category, base in LISTINGS:
+def is_blocked(r):
+    """The waiting room or a challenge page, which the site serves for a while and
+    then stops serving. Worth waiting out, unlike a redesign."""
+    return r.status_code == 200 and any(w in r.url.lower() for w in CHALLENGE)
+
+
+def crawl_listings(session, delay, log=print, listings=None, found=None):
+    """Walk every listing URL to exhaustion. Returns ({url: {...card, city, categories}},
+    [listings that were blocked]). Pass found to add to an earlier crawl."""
+    found = {} if found is None else found
+    blocked = []
+    for city, category, base in listings or LISTINGS:
         total, empty = 0, None
         for page in range(1, MAX_PAGES + 1):
             url = base if page == 1 else f"{base}?page={page}"
-            r = fetch(session, url, delay)
+            try:
+                r = fetch(session, url, delay)
+            except RuntimeError as exc:
+                # A run of 503s: the site is shedding load. Page 1 means the whole
+                # listing is missing, so it is tried again later.
+                log(f"  {city:9s} {base.split('.net')[1]:22s} {exc}")
+                if page == 1:
+                    blocked.append((city, category, base))
+                    total = None
+                break
             # An out-of-range page 302s back to the bare listing, dropping the query.
             # That redirect is the only trustworthy end-of-pagination signal this site
             # emits: <link rel="next"> is written unconditionally and points at pages
@@ -216,10 +235,14 @@ def crawl_listings(session, delay, log=print):
                     if rec.get(k) is None:
                         rec[k] = c[k]
             total += len(cards)
+        if total is None:
+            continue
         log(f"  {city:9s} {base.split('.net')[1]:22s} {total:3d} cards")
         if empty is not None:
             log(why_empty(empty))
-    return found
+            if is_blocked(empty):
+                blocked.append((city, category, base))
+    return found, blocked
 
 
 # ---------------------------------------------------------------- detail pages
@@ -881,7 +904,16 @@ def main():
 
     session = make_session()
     print("crawling listings")
-    cards = crawl_listings(session, args.delay)
+    cards, blocked = crawl_listings(session, args.delay)
+    # The waiting room and the 503s come and go within minutes. Failing the run on
+    # them meant a red run and a day-old page; waiting a little usually gets through.
+    for pause in BLOCK_PAUSES:
+        if not blocked:
+            break
+        print(f"  {len(blocked)} listing(s) blocked; trying them again in {pause // 60} min")
+        time.sleep(pause)
+        session = make_session()
+        cards, blocked = crawl_listings(session, args.delay, listings=blocked, found=cards)
     print(f"  {len(cards)} unique events across {len(LISTINGS)} listings")
 
     print("fetching detail pages")

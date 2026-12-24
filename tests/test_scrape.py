@@ -312,6 +312,33 @@ def main():
     check("an acronym in brackets is not",
           not scrape.GLUED_VENUE.search("Theatre of Digital Art (ToDA)"))
 
+    # The waiting room and runs of 503s are temporary: the listing they hid has to
+    # come back as "try again later", not as an empty listing.
+    class Resp:
+        def __init__(self, url, text="", status=200):
+            self.url, self.text, self.status_code = url, text, status
+    card = ('<div class="event-grid-item"><a class="event-grid-item__title" '
+            'href="https://dubai.platinumlist.net/event-tickets/1/x">X</a></div>')
+    queue = "https://queue.platinumlist.net/?c=platinumlist&e=protectallsite"
+    lst = [("Dubai", "Comedy", "https://dubai.platinumlist.net/comedy"),
+           ("Dubai", "Desi", "https://dubai.platinumlist.net/desi"),
+           ("Abu Dhabi", "Comedy", "https://abu-dhabi.platinumlist.net/comedy")]
+    def fake_fetch(session, url, delay):
+        if url.endswith("/comedy") and "dubai." in url:
+            return Resp(queue, "<title>Platinumlist.net</title>")
+        if "abu-dhabi" in url:
+            raise RuntimeError("giving up after 4 attempts (HTTP 503)")
+        return Resp(url, card) if "page=" not in url else Resp(url.split("?")[0])
+    real_fetch, scrape.fetch = scrape.fetch, fake_fetch
+    try:
+        found, blocked = scrape.crawl_listings(None, 0, log=lambda *a: None, listings=lst)
+    finally:
+        scrape.fetch = real_fetch
+    check("a listing behind the waiting room is marked to try again", lst[0] in blocked)
+    check("and so is one that only answered 503", lst[2] in blocked)
+    check("a listing that loaded is not", lst[1] not in blocked)
+    check("its events are kept", len(found) == 1, str(len(found)))
+
     print(f"\n{checks - len(failures)}/{checks} checks passed")
     for f in failures:
         print(f"  FAILED: {f}")
