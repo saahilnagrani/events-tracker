@@ -1,10 +1,10 @@
 name: Scrape and publish
 
-# 07:07 and 19:07 in Dubai, which is UTC+4. Twice, because a scrape that comes back
-# blocked leaves the data stale until someone notices: on 8 September the morning run
-# got one event where it expects sixty, refused to write, and nothing moved until it
-# was re-run by hand. An evening run recovers from that on its own, and picks up
-# whatever went on sale during the working day.
+# 07:07 in Dubai, which is UTC+4. Once a day since 29 December 2026: from the 26th
+# Platinumlist answered every listing with a Cloudflare bot check, and a run every
+# twelve hours was not helping. It ran twice a day before that (03:07 and 15:07 UTC),
+# so a blocked morning run was recovered by the evening one; add the second cron line
+# back if the block lifts and that is wanted again.
 #
 # Minute 7, not 0. GitHub queues scheduled runs on shared capacity and the top of the
 # hour is where everyone piles up: at "0 3" this fired between four and seven hours
@@ -17,7 +17,6 @@ name: Scrape and publish
 on:
   schedule:
     - cron: "7 3 * * *"
-    - cron: "7 15 * * *"
   workflow_dispatch:
 
 permissions:
